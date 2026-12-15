@@ -58,7 +58,7 @@ public class CapteurClient {
         System.err.println("       CapteurClient --alerte <patientId>  (envoie une mesure critique unique)");
     }
 
-    private static void envoyerMesure(String nomCapteur, int patientId,
+    static void envoyerMesure(String nomCapteur, int patientId,
                                       double temperature, int frequence) throws IOException {
         String message = patientId + ";" + temperature + ";" + frequence;
         try (Socket socket = new Socket(HOTE, PORT);
@@ -110,4 +110,4 @@ public class CapteurClient {
 
         t.start();
     }
-}
+}

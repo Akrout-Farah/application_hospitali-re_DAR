@@ -9,6 +9,7 @@ import hopital.model.Alerte;
 import hopital.model.RendezVous;
 import hopital.model.ChambreOperation;
 import hopital.model.Medecin;
+import hopital.model.TableauDeBord;
 
 import java.rmi.RemoteException;
 import java.rmi.server.UnicastRemoteObject;
@@ -117,6 +118,18 @@ public class HopitalRmiImpl extends UnicastRemoteObject implements HopitalRmiSer
     }
 
     @Override
+    public List<Mesure> getDernieresMesures(int patientId, int limite) throws RemoteException {
+        try { return dao.getDernieresMesures(patientId, Math.max(1, Math.min(limite, 500))); }
+        catch (SQLException e) { throw new RemoteException("Erreur base de données", e); }
+    }
+
+    @Override
+    public TableauDeBord getTableauDeBord() throws RemoteException {
+        try { return dao.getTableauDeBord(200); }
+        catch (SQLException e) { throw new RemoteException("Erreur base de données", e); }
+    }
+
+    @Override
     public List<Alerte> getAlertesParPatient(int patientId) throws RemoteException {
         try { return dao.getAlertesParPatient(patientId); } catch (SQLException e) { throw new RemoteException("Erreur base de données", e); }
     }
@@ -163,4 +176,4 @@ public class HopitalRmiImpl extends UnicastRemoteObject implements HopitalRmiSer
     public List<Medecin> getMedecins() throws RemoteException {
         try { return dao.getMedecins(); } catch (SQLException e) { throw new RemoteException("Erreur base de données", e); }
     }
-}
+}

@@ -76,4 +76,4 @@ public class RendezVous implements Serializable {
     public void setMedecin(String medecin) {
         this.medecin = medecin;
     }
-}
+}

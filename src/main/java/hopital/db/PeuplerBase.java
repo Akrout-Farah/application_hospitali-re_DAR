@@ -1,22 +1,30 @@
 package hopital.db;
 
+import hopital.tcp.SimulateurCapteurs;
+
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.text.Normalizer;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Random;
 import java.util.Set;
 
 /**
- * Remet la base à zéro puis la remplit avec :
+ * Données de démarrage de l'hôpital :
  *   - 20 médecins (spécialités toutes différentes)
  *   - 50 patients (dossier + compte lié)
  *   - 14 administrateurs
+ *   - 20 salles d'opération
  * Tous les comptes ont le même mot de passe : voir MOT_DE_PASSE.
  * Les noms sont fictifs.
+ *
+ * Ces données sont créées automatiquement au premier lancement (voir InitialiserBase).
+ * Lancer « main » remet la base à zéro puis la remplit de nouveau.
  */
 public class PeuplerBase {
 
@@ -74,6 +82,20 @@ public class PeuplerBase {
         "Chirurgie générale", "Médecine interne", "Urgences", "Gastro-entérologie"
     };
 
+    // { code, spécialité } : 20 salles d'opération
+    static final String[][] SALLES = {
+        {"SALLE-A1", "Cardiologie"},            {"SALLE-A2", "Soins Intensifs"},
+        {"SALLE-A3", "Chirurgie cardiaque"},    {"SALLE-A4", "Cardiologie interventionnelle"},
+        {"SALLE-B1", "Pédiatrie"},              {"SALLE-B2", "Chirurgie"},
+        {"SALLE-B3", "Chirurgie générale"},     {"SALLE-B4", "Chirurgie digestive"},
+        {"SALLE-C1", "Neurochirurgie"},         {"SALLE-C2", "Orthopédie"},
+        {"SALLE-C3", "Traumatologie"},          {"SALLE-C4", "Urgences"},
+        {"SALLE-D1", "Obstétrique (césarienne)"}, {"SALLE-D2", "Urologie"},
+        {"SALLE-D3", "ORL"},                    {"SALLE-D4", "Ophtalmologie"},
+        {"SALLE-E1", "Endoscopie digestive"},   {"SALLE-E2", "Bronchoscopie"},
+        {"SALLE-E3", "Radiologie interventionnelle"}, {"SALLE-E4", "Réanimation"}
+    };
+
     // "Seif Eddine Ferjani" -> "seif_eddine_ferjani" (minuscules, sans accent, 20 car. max)
     static String identifiant(String prefixe, String nom, Set<String> dejaPris) {
         String s = Normalizer.normalize(nom, Normalizer.Form.NFD)
@@ -91,43 +113,26 @@ public class PeuplerBase {
         return id;
     }
 
-    public static void main(String[] args) throws Exception {
-        HopitalDAO dao = new HopitalDAO();
-
-        // 1) Colonne "specialite" + remise à zéro des tables
-        try (Connection c = DatabaseConnection.getConnection();
-             Statement st = c.createStatement()) {
+    /** Crée les 20 médecins. Les calculs de mot de passe sont lourds : on les fait en parallèle. */
+    static int creerMedecins(HopitalDAO dao, Set<String> pris) {
+        List<String[]> taches = new ArrayList<>();
+        for (String[] m : MEDECINS) {
+            taches.add(new String[]{identifiant("dr_", m[0], pris), "Dr " + m[0], m[1]});
+        }
+        taches.parallelStream().forEach(t -> {
             try {
-                st.execute("ALTER TABLE utilisateur ADD COLUMN IF NOT EXISTS specialite VARCHAR(60) NULL");
+                dao.creerCompte(t[0], t[1], MOT_DE_PASSE, "MEDECIN", null, t[2]);
             } catch (SQLException e) {
-                if (e.getErrorCode() != 1060) throw e; // 1060 = la colonne existe déjà
+                throw new IllegalStateException("Création du médecin " + t[1] + " impossible : " + e.getMessage(), e);
             }
-            st.execute("SET FOREIGN_KEY_CHECKS = 0");
-            for (String t : new String[]{"rendez_vous", "alerte", "mesure", "utilisateur", "patient"}) {
-                st.execute("TRUNCATE TABLE " + t);
-            }
-            st.execute("SET FOREIGN_KEY_CHECKS = 1");
-        }
-        System.out.println("Tables vidées.");
+        });
+        return MEDECINS.length;
+    }
 
-        Set<String> pris = new HashSet<>();
-
-        // 2) Médecins
-        try (Connection c = DatabaseConnection.getConnection();
-             PreparedStatement maj = c.prepareStatement(
-                     "UPDATE utilisateur SET specialite = ? WHERE username = ?")) {
-            for (String[] m : MEDECINS) {
-                String id = identifiant("dr_", m[0], pris);
-                dao.creerCompte(id, "Dr " + m[0], MOT_DE_PASSE, "MEDECIN", null);
-                maj.setString(1, m[1]);
-                maj.setString(2, id);
-                maj.executeUpdate();
-            }
-        }
-        System.out.println(MEDECINS.length + " médecins créés.");
-
-        // 3) Patients : dossier dans "patient" + compte lié
+    /** Crée les 50 dossiers patients et leur compte. */
+    static int creerPatients(HopitalDAO dao, Set<String> pris) throws SQLException {
         Random hasard = new Random(2026);
+        List<Object[]> comptes = new ArrayList<>();
         try (Connection c = DatabaseConnection.getConnection();
              PreparedStatement ps = c.prepareStatement(
                      "INSERT INTO patient (nom, age, service, chambre) VALUES (?, ?, ?, ?)",
@@ -140,15 +145,54 @@ public class PeuplerBase {
                 ps.executeUpdate();
                 try (ResultSet cles = ps.getGeneratedKeys()) {
                     cles.next();
-                    int patientId = cles.getInt(1);
-                    dao.creerCompte(identifiant("", PATIENTS[i], pris), PATIENTS[i],
-                            MOT_DE_PASSE, "PATIENT", patientId);
+                    comptes.add(new Object[]{identifiant("", PATIENTS[i], pris), PATIENTS[i], cles.getInt(1)});
                 }
             }
         }
-        System.out.println(PATIENTS.length + " patients créés.");
+        comptes.parallelStream().forEach(t -> {
+            try {
+                dao.creerCompte((String) t[0], (String) t[1], MOT_DE_PASSE, "PATIENT", (Integer) t[2]);
+            } catch (SQLException e) {
+                throw new IllegalStateException("Création du patient " + t[1] + " impossible : " + e.getMessage(), e);
+            }
+        });
+        return PATIENTS.length;
+    }
 
-        // 4) Administrateurs : admin01 ... admin14
+    /** Ajoute les salles d'opération qui manquent (les existantes sont conservées). */
+    static int creerSalles(Connection c) throws SQLException {
+        int ajoutees = 0;
+        try (PreparedStatement ps = c.prepareStatement(
+                "INSERT IGNORE INTO chambre_operation (code_chambre, specialite, disponible) VALUES (?, ?, TRUE)")) {
+            for (String[] salle : SALLES) {
+                ps.setString(1, salle[0]);
+                ps.setString(2, salle[1]);
+                ajoutees += ps.executeUpdate();
+            }
+        }
+        return ajoutees;
+    }
+
+    public static void main(String[] args) throws Exception {
+        HopitalDAO dao = new HopitalDAO();
+        InitialiserBase.initialiser();
+
+        // 1) Remise à zéro des tables
+        try (Connection c = DatabaseConnection.getConnection();
+             Statement st = c.createStatement()) {
+            st.execute("SET FOREIGN_KEY_CHECKS = 0");
+            for (String t : new String[]{"rendez_vous", "alerte", "mesure", "utilisateur", "patient"}) {
+                st.execute("TRUNCATE TABLE " + t);
+            }
+            st.execute("UPDATE chambre_operation SET disponible = TRUE, reservee_par = NULL");
+            st.execute("SET FOREIGN_KEY_CHECKS = 1");
+        }
+        System.out.println("Tables vidées.");
+
+        Set<String> pris = new HashSet<>();
+        System.out.println(creerMedecins(dao, pris) + " médecins créés.");
+        System.out.println(creerPatients(dao, pris) + " patients créés.");
+
         for (int i = 0; i < ADMINS.length; i++) {
             String id = String.format("admin%02d", i + 1);
             pris.add(id);
@@ -156,7 +200,11 @@ public class PeuplerBase {
         }
         System.out.println(ADMINS.length + " administrateurs créés.");
 
-        // 5) Vérification
+        try (Connection c = DatabaseConnection.getConnection()) {
+            creerSalles(c);
+        }
+        SimulateurCapteurs.preparerHistorique(dao);
+
         try (Connection c = DatabaseConnection.getConnection();
              Statement st = c.createStatement();
              ResultSet rs = st.executeQuery(

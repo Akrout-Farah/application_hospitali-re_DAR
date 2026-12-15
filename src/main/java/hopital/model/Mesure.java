@@ -62,4 +62,4 @@ public class Mesure implements Serializable {
     public void setFrequenceCardiaque(int frequenceCardiaque) {
         this.frequenceCardiaque = frequenceCardiaque;
     }
-}
+}

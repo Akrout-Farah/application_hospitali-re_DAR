@@ -6,7 +6,6 @@ import hopital.model.Patient;
 import hopital.model.RendezVous;
 import hopital.model.Utilisateur;
 import hopital.rmi.HopitalRmiService;
-import hopital.rmi.ServeurRMI;
 
 import javax.swing.BorderFactory;
 import javax.swing.Box;
@@ -21,6 +20,9 @@ import javax.swing.JScrollPane;
 import javax.swing.JTextField;
 import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
+import javax.swing.Scrollable;
+import javax.swing.SwingWorker;
+import javax.swing.Timer;
 import javax.swing.border.EmptyBorder;
 import javax.swing.border.LineBorder;
 import javax.swing.event.DocumentEvent;
@@ -31,11 +33,6 @@ import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Font;
 import java.awt.GridLayout;
-import java.awt.Graphics;
-import java.awt.Graphics2D;
-import java.awt.RenderingHints;
-import java.rmi.registry.LocateRegistry;
-import java.rmi.registry.Registry;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -75,7 +72,12 @@ public class InterfacePatient extends JFrame {
     private JPanel datesPanel;
     private JPanel creneauxPanel;
     private JPanel rendezVousPanel;
-    private CourbeTemperatures courbe;
+    private CourbeVitale courbe;
+    private JLabel titreCourbe;
+    private JButton boutonCourbeTemperature;
+    private JButton boutonCourbePouls;
+    private Timer minuteurConstantes;
+    private Timer minuteurCreneaux;
     private LocalDate dateChoisie = LocalDate.now().plusDays(1);
     private String heureChoisie;
     private List<Patient> patients = new ArrayList<>();
@@ -89,14 +91,29 @@ public class InterfacePatient extends JFrame {
         this.utilisateur = utilisateur;
         this.administrateur = utilisateur == null || "ADMIN".equals(utilisateur.role());
         setTitle("Smart Hospital — Espace Patient");
-        setSize(1100, 850);
-        setMinimumSize(new Dimension(900, 680));
+        setSize(1240, 860);
+        setMinimumSize(new Dimension(760, 600));
         setLocationRelativeTo(null);
         setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
 
         connecterRmi();
         initialiserInterface();
         actualiserDonnees();
+
+        // Les constantes (température, pouls) se mettent à jour seules.
+        minuteurConstantes = new Timer(10_000, e -> actualiserConstantes());
+        minuteurConstantes.start();
+
+        // Les créneaux pris par les autres patients se verrouillent seuls, en quelques secondes.
+        minuteurCreneaux = new Timer(3_000, e -> actualiserCreneauxEnDirect());
+        minuteurCreneaux.start();
+    }
+
+    @Override
+    public void dispose() {
+        if (minuteurConstantes != null) minuteurConstantes.stop();
+        if (minuteurCreneaux != null) minuteurCreneaux.stop();
+        super.dispose();
     }
 
     public InterfacePatient() {
@@ -105,8 +122,7 @@ public class InterfacePatient extends JFrame {
 
     private void connecterRmi() {
         try {
-            Registry registry = LocateRegistry.getRegistry("localhost", ServeurRMI.PORT_RMI);
-            rmiService = (HopitalRmiService) registry.lookup(ServeurRMI.NOM_SERVICE);
+            rmiService = ServiceHopital.obtenir();
         } catch (Exception e) {
             rmiService = null;
         }
@@ -153,7 +169,7 @@ public class InterfacePatient extends JFrame {
         header.add(enteteDroite, BorderLayout.EAST);
         root.add(header, BorderLayout.NORTH);
 
-        JPanel contenu = new JPanel();
+        JPanel contenu = new PanneauSuivantLargeur();
         contenu.setOpaque(false);
         contenu.setLayout(new BoxLayout(contenu, BoxLayout.Y_AXIS));
         contenu.setBorder(new EmptyBorder(8, 0, 8, 0));
@@ -176,20 +192,44 @@ public class InterfacePatient extends JFrame {
         carteCourbe.setBackground(Color.WHITE);
         carteCourbe.setBorder(BorderFactory.createCompoundBorder(
                 new LineBorder(BORDURE, 1, true), new EmptyBorder(12, 14, 12, 14)));
-        JLabel titreCourbe = new JLabel("Courbe de température — derniers relevés");
+        titreCourbe = new JLabel("Courbe de température — derniers relevés");
         titreCourbe.setFont(new Font("SansSerif", Font.BOLD, 15));
         titreCourbe.setForeground(BLEU_FONCE);
-        courbe = new CourbeTemperatures();
-        carteCourbe.add(titreCourbe, BorderLayout.NORTH);
+        courbe = new CourbeVitale(CourbeVitale.Grandeur.TEMPERATURE);
+        boutonCourbeTemperature = creerBouton("Température", BLEU, Color.WHITE);
+        boutonCourbePouls = creerBouton("Pouls", new Color(0xE3, 0xEC, 0xF0), BLEU_FONCE);
+        boutonCourbeTemperature.addActionListener(e -> choisirCourbe(CourbeVitale.Grandeur.TEMPERATURE));
+        boutonCourbePouls.addActionListener(e -> choisirCourbe(CourbeVitale.Grandeur.POULS));
+        JPanel choixCourbe = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 0));
+        choixCourbe.setOpaque(false);
+        choixCourbe.add(boutonCourbeTemperature);
+        choixCourbe.add(boutonCourbePouls);
+        JPanel enteteCourbe = new JPanel(new BorderLayout());
+        enteteCourbe.setOpaque(false);
+        enteteCourbe.add(titreCourbe, BorderLayout.WEST);
+        enteteCourbe.add(choixCourbe, BorderLayout.EAST);
+        carteCourbe.add(enteteCourbe, BorderLayout.NORTH);
         carteCourbe.add(courbe, BorderLayout.CENTER);
-        carteCourbe.setPreferredSize(new Dimension(800, 190));
+        carteCourbe.setPreferredSize(new Dimension(800, 210));
         contenu.add(carteCourbe);
         contenu.add(Box.createVerticalStrut(12));
 
-        JPanel bas = new JPanel(new GridLayout(1, 2, 12, 0));
+        JPanel bas = new JPanel(new java.awt.GridBagLayout());
         bas.setOpaque(false);
-        bas.add(creerFormulaireRendezVous());
-        bas.add(creerCoffreRendezVous());
+        java.awt.GridBagConstraints gf = new java.awt.GridBagConstraints();
+        gf.gridx = 0;
+        gf.weightx = 0.57;   // le formulaire a besoin de plus de place que le coffre
+        gf.weighty = 1;
+        gf.fill = java.awt.GridBagConstraints.BOTH;
+        gf.insets = new java.awt.Insets(0, 0, 0, 6);
+        bas.add(creerFormulaireRendezVous(), gf);
+        java.awt.GridBagConstraints gc = new java.awt.GridBagConstraints();
+        gc.gridx = 1;
+        gc.weightx = 0.43;
+        gc.weighty = 1;
+        gc.fill = java.awt.GridBagConstraints.BOTH;
+        gc.insets = new java.awt.Insets(0, 6, 0, 0);
+        bas.add(creerCoffreRendezVous(), gc);
         contenu.add(bas);
 
         JScrollPane scroll = new JScrollPane(contenu);
@@ -255,6 +295,7 @@ public class InterfacePatient extends JFrame {
         comboMedecins.setMaximumSize(new Dimension(Integer.MAX_VALUE, 32));
         champMotif = new JTextField("Consultation générale");
         champMotif.setMaximumSize(new Dimension(Integer.MAX_VALUE, 32));
+        champMotif.addActionListener(e -> reserverRendezVous()); // Entrée = valider
         form.add(new JLabel("Médecin"));
         form.add(comboMedecins);
         form.add(Box.createVerticalStrut(8));
@@ -368,7 +409,7 @@ public class InterfacePatient extends JFrame {
     private void reserverRendezVous() {
         if (!verifierPatientActif()) return;
         if (rmiService == null) {
-            afficherErreur("Serveur RMI non accessible.");
+            afficherErreur(ServiceHopital.MESSAGE_INDISPONIBLE);
             return;
         }
         if (heureChoisie == null) {
@@ -401,7 +442,9 @@ public class InterfacePatient extends JFrame {
             afficherSucces("Rendez-vous réservé le " + dateChoisie + " à " + medecin + ".");
             actualiserDonnees();
         } catch (Exception e) {
-            afficherErreur("Impossible de réserver : " + e.getMessage());
+            rmiService = null;
+            ServiceHopital.oublier();
+            afficherErreur(ServiceHopital.messageClair(e));
         }
     }
 
@@ -418,7 +461,7 @@ public class InterfacePatient extends JFrame {
     private void actualiserDonnees() {
         if (rmiService == null) connecterRmi();
         if (rmiService == null) {
-            afficherErreur("Serveur RMI hors ligne. Démarre ServeurRMI.");
+            afficherErreur(ServiceHopital.MESSAGE_INDISPONIBLE);
             return;
         }
 
@@ -427,6 +470,11 @@ public class InterfacePatient extends JFrame {
             rendezVous = rmiService.getRendezVous();
             medecinsDisponibles = rmiService.getMedecins();
             afficherMedecinsFiltres(editeurMedecin.getText(), false);
+            if (editeurMedecin.getText().isBlank() && !medecinsDisponibles.isEmpty()) {
+                filtrageMedecinsEnCours = true;
+                editeurMedecin.setText(medecinsDisponibles.get(0).toString());
+                filtrageMedecinsEnCours = false;
+            }
             if (administrateur) {
                 Integer ancienId = patientCourant == null ? null : patientCourant.getId();
                 chargementPatients = true;
@@ -456,7 +504,9 @@ public class InterfacePatient extends JFrame {
             afficherRendezVous();
             afficherCreneaux();
         } catch (Exception e) {
-            afficherErreur("Erreur de chargement des données : " + e.getMessage());
+            rmiService = null;
+            ServiceHopital.oublier();
+            afficherErreur(ServiceHopital.messageClair(e));
         }
     }
 
@@ -469,6 +519,10 @@ public class InterfacePatient extends JFrame {
     private void afficherMedecinsFiltres(String saisie, boolean afficherPopup) {
         if (filtrageMedecinsEnCours) return;
         String recherche = saisie.trim().toLowerCase(Locale.ROOT);
+        final String saisieExacte = recherche;
+        if (medecinsDisponibles.stream().anyMatch(m -> m.toString().toLowerCase(Locale.ROOT).equals(saisieExacte))) {
+            recherche = ""; // un médecin est déjà choisi : on montre de nouveau toute la liste
+        }
         int positionCurseur = Math.min(editeurMedecin.getCaretPosition(), saisie.length());
         filtrageMedecinsEnCours = true;
         comboMedecins.hidePopup();
@@ -500,23 +554,100 @@ public class InterfacePatient extends JFrame {
         lblPatient.setText(patient.getNom() + " (" + patient.getAge() + " ans)");
         lblServiceChambre.setText(patient.getService() + " — " + patient.getChambre());
         try {
-            List<Mesure> mesures = rmiService.getMesures(patient.getId());
-            mesures.sort(Comparator.comparing(Mesure::getDateMesure).reversed());
-            if (mesures.isEmpty()) {
-                lblTemperature.setText("Température : aucun relevé");
-                lblPouls.setText("Pouls : aucun relevé");
-            } else {
-                Mesure derniere = mesures.get(0);
-                lblTemperature.setText(String.format(Locale.FRANCE, "Température : %.1f °C",
-                        derniere.getTemperature()));
-                lblPouls.setText("Pouls : " + derniere.getFrequenceCardiaque() + " bpm");
-            }
-            courbe.mettreAJour(mesures);
+            appliquerMesures(rmiService.getDernieresMesures(patient.getId(), CourbeVitale.MAX_POINTS));
         } catch (Exception e) {
-            afficherErreur("Impossible de charger les constantes : " + e.getMessage());
+            rmiService = null;
+            ServiceHopital.oublier();
+            afficherErreur(ServiceHopital.messageClair(e));
         }
         setTitle("Smart Hospital — Espace Patient — " + patient.getNom());
         afficherCreneaux();
+    }
+
+    private void appliquerMesures(List<Mesure> recues) {
+        List<Mesure> mesures = new ArrayList<>(recues);
+        mesures.sort(Comparator.comparing(Mesure::getDateMesure).reversed());
+        if (mesures.isEmpty()) {
+            lblTemperature.setText("Température : aucun relevé");
+            lblPouls.setText("Pouls : aucun relevé");
+        } else {
+            Mesure derniere = mesures.get(0);
+            lblTemperature.setText(String.format(Locale.FRANCE, "Température : %.1f °C",
+                    derniere.getTemperature()));
+            lblPouls.setText("Pouls : " + derniere.getFrequenceCardiaque() + " bpm");
+        }
+        courbe.mettreAJour(mesures);
+    }
+
+    private void choisirCourbe(CourbeVitale.Grandeur grandeur) {
+        boolean temperature = grandeur == CourbeVitale.Grandeur.TEMPERATURE;
+        courbe.setGrandeur(grandeur);
+        titreCourbe.setText(temperature
+                ? "Courbe de température — derniers relevés"
+                : "Courbe du pouls (fréquence cardiaque) — derniers relevés");
+        boutonCourbeTemperature.setBackground(temperature ? BLEU : new Color(0xE3, 0xEC, 0xF0));
+        boutonCourbeTemperature.setForeground(temperature ? Color.WHITE : BLEU_FONCE);
+        boutonCourbePouls.setBackground(temperature ? new Color(0xE3, 0xEC, 0xF0) : BLEU);
+        boutonCourbePouls.setForeground(temperature ? BLEU_FONCE : Color.WHITE);
+    }
+
+    /** Mise à jour silencieuse des constantes (appelée toutes les 10 secondes). */
+    private void actualiserConstantes() {
+        final Patient patient = patientCourant;
+        if (patient == null || rmiService == null) return;
+        new SwingWorker<List<Mesure>, Void>() {
+            @Override
+            protected List<Mesure> doInBackground() throws Exception {
+                return ServiceHopital.obtenir().getDernieresMesures(patient.getId(), CourbeVitale.MAX_POINTS);
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    if (patientCourant == patient) appliquerMesures(get());
+                } catch (Exception ignore) {
+                    // Échec ponctuel : on réessaiera au prochain tour, sans déranger la personne.
+                }
+            }
+        }.execute();
+    }
+
+    /** Relit les rendez-vous de tout l'hôpital et verrouille aussitôt les créneaux pris par d'autres. */
+    private void actualiserCreneauxEnDirect() {
+        if (rmiService == null || creneauxPanel == null) return;
+        new SwingWorker<List<RendezVous>, Void>() {
+            @Override
+            protected List<RendezVous> doInBackground() throws Exception {
+                return ServiceHopital.obtenir().getRendezVous();
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    List<RendezVous> nouveaux = get();
+                    java.util.Set<Integer> anciens = new java.util.HashSet<>();
+                    for (RendezVous r : rendezVous) anciens.add(r.getId());
+                    java.util.Set<Integer> recus = new java.util.HashSet<>();
+                    for (RendezVous r : nouveaux) recus.add(r.getId());
+                    if (anciens.equals(recus)) return;
+
+                    String choisi = heureChoisie == null ? null
+                            : dateChoisie.format(DateTimeFormatter.ISO_LOCAL_DATE) + " " + heureChoisie;
+                    String heurePerdue = heureChoisie;
+                    rendezVous = nouveaux;
+                    afficherRendezVous();
+                    if (choisi != null && nouveaux.stream()
+                            .anyMatch(r -> choisi.equals(normaliserDateHeure(r.getDateHeure())))) {
+                        heureChoisie = null;
+                        afficherErreur("Le créneau de " + heurePerdue
+                                + " vient d'être réservé par un autre patient. Choisis-en un autre.");
+                    }
+                    afficherCreneaux();
+                } catch (Exception ignore) {
+                    // Échec ponctuel : on réessaiera au prochain tour.
+                }
+            }
+        }.execute();
     }
 
     private void afficherRendezVous() {
@@ -580,7 +711,9 @@ public class InterfacePatient extends JFrame {
                 afficherErreur("Ce rendez-vous ne peut pas être annulé depuis ce compte.");
             }
         } catch (Exception e) {
-            afficherErreur("Erreur pendant l'annulation : " + e.getMessage());
+            rmiService = null;
+            ServiceHopital.oublier();
+            afficherErreur(ServiceHopital.messageClair(e));
         }
     }
 
@@ -603,69 +736,33 @@ public class InterfacePatient extends JFrame {
         lblFeedback.setText("✔ " + texte);
     }
 
-    private static final class CourbeTemperatures extends JPanel {
+    /** Contenu qui s'adapte à la largeur de la fenêtre : jamais de défilement horizontal. */
+    private static final class PanneauSuivantLargeur extends JPanel implements Scrollable {
         private static final long serialVersionUID = 1L;
-        private List<Mesure> mesures = List.of();
 
-        CourbeTemperatures() {
-            setBackground(Color.WHITE);
-            setPreferredSize(new Dimension(700, 135));
-        }
-
-        void mettreAJour(List<Mesure> nouvellesMesures) {
-            mesures = new ArrayList<>(nouvellesMesures);
-            mesures.sort(Comparator.comparing(Mesure::getDateMesure));
-            repaint();
+        @Override
+        public Dimension getPreferredScrollableViewportSize() {
+            return getPreferredSize();
         }
 
         @Override
-        protected void paintComponent(Graphics graphics) {
-            super.paintComponent(graphics);
-            Graphics2D g = (Graphics2D) graphics.create();
-            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            int gauche = 48;
-            int droite = getWidth() - 18;
-            int haut = 16;
-            int bas = getHeight() - 28;
-            g.setColor(new Color(0xE8, 0xEF, 0xF3));
-            for (int i = 0; i < 4; i++) {
-                int y = haut + (bas - haut) * i / 3;
-                g.drawLine(gauche, y, droite, y);
-            }
-            if (mesures.isEmpty()) {
-                g.setColor(Color.GRAY);
-                g.drawString("Aucun relevé de température disponible.", gauche + 12, (haut + bas) / 2);
-                g.dispose();
-                return;
-            }
-            double min = mesures.stream().mapToDouble(Mesure::getTemperature).min().orElse(0);
-            double max = mesures.stream().mapToDouble(Mesure::getTemperature).max().orElse(1);
-            if (max - min < 0.1) {
-                min -= 0.5;
-                max += 0.5;
-            } else {
-                min -= 0.2;
-                max += 0.2;
-            }
-            g.setColor(BLEU);
-            g.setFont(new Font("SansSerif", Font.PLAIN, 10));
-            g.drawString(String.format(Locale.FRANCE, "%.1f °C", max), 4, haut + 4);
-            g.drawString(String.format(Locale.FRANCE, "%.1f °C", min), 4, bas);
-            g.setColor(new Color(0x0D, 0x94, 0x88));
-            g.setStroke(new java.awt.BasicStroke(2.5f));
-            int n = mesures.size();
-            int oldX = 0;
-            int oldY = 0;
-            for (int i = 0; i < n; i++) {
-                Mesure mesure = mesures.get(i);
-                int x = n == 1 ? (gauche + droite) / 2 : gauche + (droite - gauche) * i / (n - 1);
-                int y = bas - (int) ((mesure.getTemperature() - min) / (max - min) * (bas - haut));
-                if (i > 0) g.drawLine(oldX, oldY, x, y);
-                g.fillOval(x - 4, y - 4, 8, 8);
-                oldX = x;
-                oldY = y;
-            }
-            g.dispose();
+        public int getScrollableUnitIncrement(java.awt.Rectangle visible, int orientation, int direction) {
+            return 16;
+        }
+
+        @Override
+        public int getScrollableBlockIncrement(java.awt.Rectangle visible, int orientation, int direction) {
+            return 80;
+        }
+
+        @Override
+        public boolean getScrollableTracksViewportWidth() {
+            return true;
+        }
+
+        @Override
+        public boolean getScrollableTracksViewportHeight() {
+            return false;
         }
     }
 

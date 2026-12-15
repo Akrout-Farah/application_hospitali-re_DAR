@@ -19,6 +19,11 @@ public final class AppConfig {
         return valeur.trim();
     }
 
+    public static String lireOuDefaut(String cle, String parDefaut) {
+        String valeur = PROPRIETES.getProperty(cle);
+        return valeur == null || valeur.isBlank() ? parDefaut : valeur.trim();
+    }
+
     private static Properties charger() {
         Properties proprietes = new Properties();
         try (InputStream entree = AppConfig.class.getResourceAsStream("/config.properties")) {

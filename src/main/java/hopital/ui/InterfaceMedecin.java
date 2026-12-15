@@ -6,7 +6,6 @@ import hopital.model.Medecin;
 import hopital.model.Mesure;
 import hopital.model.Patient;
 import hopital.rmi.HopitalRmiService;
-import hopital.rmi.ServeurRMI;
 
 import hopital.model.Utilisateur;
 import javax.swing.AbstractAction;
@@ -30,7 +29,9 @@ import javax.swing.border.Border;
 import javax.swing.border.CompoundBorder;
 import javax.swing.border.EmptyBorder;
 import javax.swing.border.LineBorder;
+import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.DefaultTableModel;
+import hopital.model.SeuilsVitaux;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 import java.awt.BorderLayout;
@@ -41,15 +42,11 @@ import java.awt.FlowLayout;
 import java.awt.Font;
 import java.awt.GridLayout;
 import java.awt.event.ActionEvent;
-import java.rmi.RemoteException;
-import java.rmi.registry.LocateRegistry;
-import java.rmi.registry.Registry;
-import java.sql.SQLException;
 import java.text.Normalizer;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.Callable;
-import java.util.concurrent.ExecutionException;
+import java.time.format.DateTimeFormatter;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -66,6 +63,8 @@ public class InterfaceMedecin extends JFrame {
     private static final Color BORDURE_DOUCE = new Color(0xB9, 0xD7, 0xE6);
     private static final Color ROUGE_BLOQUE = new Color(0xC9, 0x4A, 0x4A);
 
+    private static final DateTimeFormatter FORMAT_DATE = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm:ss");
+
     private volatile HopitalRmiService rmiService;
     private final Utilisateur utilisateur;
     private final boolean modeAdministrateur;
@@ -74,7 +73,6 @@ public class InterfaceMedecin extends JFrame {
     private int generationHistorique;
     private SwingWorker<?, ?> chargementPrincipal;
 
-    private JLabel lblStatutRmi;
     private JLabel lblFeedback;
 
     // Onglet Chambres d'opération
@@ -108,7 +106,7 @@ public class InterfaceMedecin extends JFrame {
         setTitle(modeAdministrateur
                 ? "Smart Hospital — Espace Médecin (supervision Admin)"
                 : "Smart Hospital — Espace Médecin (Chambres d'Opération & Suivi)");
-        setSize(940, 620);
+        setSize(1120, 680);
         setLocationRelativeTo(null);
         setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
 
@@ -118,8 +116,7 @@ public class InterfaceMedecin extends JFrame {
 
     private HopitalRmiService obtenirServiceRmi() throws Exception {
         if (rmiService == null) {
-            Registry registry = LocateRegistry.getRegistry("localhost", ServeurRMI.PORT_RMI);
-            rmiService = (HopitalRmiService) registry.lookup(ServeurRMI.NOM_SERVICE);
+            rmiService = ServiceHopital.obtenir();
         }
         return rmiService;
     }
@@ -161,13 +158,12 @@ public class InterfaceMedecin extends JFrame {
         titre.setFont(new Font("SansSerif", Font.BOLD, 17));
         titre.setForeground(BLEU_FONCE);
 
-        JLabel sousTitre = new JLabel("Réserver une chambre la rend immédiatement indisponible pour les autres médecins.");
+        String qui = modeAdministrateur
+                ? "Mode administrateur"
+                : (utilisateur == null ? "Médecin" : "Connecté : " + utilisateur.nomComplet());
+        JLabel sousTitre = new JLabel(qui + " — réserver une chambre la rend indisponible pour les autres médecins.");
         sousTitre.setFont(new Font("SansSerif", Font.PLAIN, 12));
         sousTitre.setForeground(BLEU_HOPITAL);
-
-        lblStatutRmi = new JLabel("○ RMI — connexion en attente", SwingConstants.RIGHT);
-        lblStatutRmi.setFont(new Font("SansSerif", Font.BOLD, 12));
-        lblStatutRmi.setForeground(BLEU_HOPITAL);
 
         JPanel titres = new JPanel();
         titres.setLayout(new BoxLayout(titres, BoxLayout.Y_AXIS));
@@ -182,7 +178,6 @@ public class InterfaceMedecin extends JFrame {
         btnRetour.addActionListener(e -> dispose());
         JPanel actionsEntete = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
         actionsEntete.setOpaque(false);
-        actionsEntete.add(lblStatutRmi);
         actionsEntete.add(btnRetour);
         header.add(actionsEntete, BorderLayout.EAST);
         getRootPane().getInputMap(javax.swing.JComponent.WHEN_IN_FOCUSED_WINDOW)
@@ -372,12 +367,22 @@ public class InterfaceMedecin extends JFrame {
         JPanel blocMesures = new JPanel(new BorderLayout(6, 6));
         blocMesures.setBackground(CARTE_BLANC);
         blocMesures.setBorder(creerBordureRelief());
-        JLabel lblM = new JLabel("Mesures vitales (Température & FC)");
+        JLabel lblM = new JLabel("Mesures vitales (température et pouls)");
         lblM.setFont(new Font("SansSerif", Font.BOLD, 13));
         lblM.setForeground(BLEU_FONCE);
-        modelMesures = new DefaultTableModel(new Object[]{"Température (°C)", "Fréquence (bpm)", "Date / Heure"}, 0);
+        modelMesures = new DefaultTableModel(new Object[]{"Température (°C)", "Pouls (bpm)", "Date / Heure"}, 0) {
+            private static final long serialVersionUID = 1L;
+
+            @Override
+            public boolean isCellEditable(int row, int column) {
+                return false;
+            }
+        };
+        JTable tableMesures = new JTable(modelMesures);
+        Style.styliserTable(tableMesures);
+        tableMesures.setDefaultRenderer(Object.class, new RenduConstantes());
         blocMesures.add(lblM, BorderLayout.NORTH);
-        blocMesures.add(new JScrollPane(new JTable(modelMesures)), BorderLayout.CENTER);
+        blocMesures.add(Style.defilement(tableMesures), BorderLayout.CENTER);
 
         JPanel blocAlertes = new JPanel(new BorderLayout(6, 6));
         blocAlertes.setBackground(CARTE_CREME);
@@ -385,9 +390,24 @@ public class InterfaceMedecin extends JFrame {
         JLabel lblA = new JLabel("Alertes critiques du patient");
         lblA.setFont(new Font("SansSerif", Font.BOLD, 13));
         lblA.setForeground(ROUGE_BLOQUE);
-        modelAlertes = new DefaultTableModel(new Object[]{"Message d'alerte", "Date / Heure"}, 0);
+        modelAlertes = new DefaultTableModel(
+                new Object[]{"Date / Heure", "Temp. (°C)", "Pouls (bpm)", "Message d'alerte"}, 0) {
+            private static final long serialVersionUID = 1L;
+
+            @Override
+            public boolean isCellEditable(int row, int column) {
+                return false;
+            }
+        };
+        JTable tableAlertes = new JTable(modelAlertes);
+        Style.styliserTable(tableAlertes);
+        tableAlertes.setDefaultRenderer(Object.class, new RenduConstantes());
+        tableAlertes.getColumnModel().getColumn(0).setPreferredWidth(135);
+        tableAlertes.getColumnModel().getColumn(1).setPreferredWidth(75);
+        tableAlertes.getColumnModel().getColumn(2).setPreferredWidth(85);
+        tableAlertes.getColumnModel().getColumn(3).setPreferredWidth(230);
         blocAlertes.add(lblA, BorderLayout.NORTH);
-        blocAlertes.add(new JScrollPane(new JTable(modelAlertes)), BorderLayout.CENTER);
+        blocAlertes.add(Style.defilement(tableAlertes), BorderLayout.CENTER);
 
         grilles.add(blocMesures);
         grilles.add(blocAlertes);
@@ -443,7 +463,7 @@ public class InterfaceMedecin extends JFrame {
             modelMesures.setRowCount(0);
             modelAlertes.setRowCount(0);
             afficherBanniere(patientsSuivi.isEmpty()
-                    ? "Aucun patient dans la base de données."
+                    ? "Aucun patient enregistré pour le moment."
                     : "Aucun patient ne correspond à « "
                             + txtRecherchePatient.getText().trim() + " ».", true);
         } else if (!java.util.Objects.equals(ancienId, nouvelId)) {
@@ -568,7 +588,7 @@ public class InterfaceMedecin extends JFrame {
             modelAlertes.setRowCount(0);
             if (!actualisationEnCours) {
                 afficherBanniere(patientsSuivi.isEmpty()
-                        ? "Aucun patient dans la base de données."
+                        ? "Aucun patient enregistré pour le moment."
                         : "Aucun patient ne correspond à « "
                                 + txtRecherchePatient.getText().trim() + " ».", true);
             }
@@ -595,6 +615,7 @@ public class InterfaceMedecin extends JFrame {
                     afficherEtatHistorique(historique.mesures(), historique.alertes());
                 } catch (Exception e) {
                     rmiService = null;
+                    ServiceHopital.oublier();
                     afficherEchec(e);
                 }
             }
@@ -638,8 +659,6 @@ public class InterfaceMedecin extends JFrame {
             protected void done() {
                 try {
                     SnapshotDonnees donnees = get();
-                    lblStatutRmi.setText("● RMI Connecté");
-                    lblStatutRmi.setForeground(new Color(0x2E, 0x85, 0x66));
                     actualisationEnCours = true;
                     try {
                         remplirChambres(donnees.chambres());
@@ -666,14 +685,13 @@ public class InterfaceMedecin extends JFrame {
                         modelMesures.setRowCount(0);
                         modelAlertes.setRowCount(0);
                         afficherBanniere(patientsSuivi.isEmpty()
-                                ? "Aucun patient dans la base de données."
+                                ? "Aucun patient enregistré pour le moment."
                                 : "Aucun patient ne correspond à « "
                                         + txtRecherchePatient.getText().trim() + " ».", true);
                     }
                 } catch (Exception e) {
                     rmiService = null;
-                    lblStatutRmi.setText("○ RMI Hors ligne");
-                    lblStatutRmi.setForeground(ROUGE_BLOQUE);
+                    ServiceHopital.oublier();
                     chambresDisponibles = List.of();
                     chambresOccupees = List.of();
                     patientsSuivi = List.of();
@@ -735,25 +753,22 @@ public class InterfaceMedecin extends JFrame {
         modelMesures.setRowCount(0);
         for (Mesure mesure : mesures) {
             modelMesures.addRow(new Object[]{mesure.getTemperature(), mesure.getFrequenceCardiaque(),
-                    mesure.getDateMesure()});
+                    mesure.getDateMesure().format(FORMAT_DATE)});
         }
         modelAlertes.setRowCount(0);
         for (Alerte alerte : alertes) {
-            modelAlertes.addRow(new Object[]{alerte.getMessage(), alerte.getDateAlerte()});
+            modelAlertes.addRow(new Object[]{alerte.getDateAlerte().format(FORMAT_DATE),
+                    alerte.getTemperature() == null ? "-" : alerte.getTemperature(),
+                    alerte.getFrequenceCardiaque() == null ? "-" : alerte.getFrequenceCardiaque(),
+                    alerte.messageLisible()});
         }
     }
 
     private void afficherEtatBase(SnapshotDonnees donnees) {
         if (donnees.patients().isEmpty()) {
-            afficherBanniere("Aucun patient dans la table patient. Vérifie la base de données.", true);
+            afficherBanniere("Aucun patient enregistré pour le moment.", true);
         } else if (donnees.chambres().isEmpty()) {
-            afficherBanniere("Aucune chambre dans la table chambre_operation. Vérifie la base de données.", true);
-        } else if (donnees.mesures().isEmpty() && donnees.alertes().isEmpty()) {
-            afficherBanniere("Aucune mesure ni alerte pour ce patient. Démarre ServeurTCP puis CapteurClient "
-                    + "pour alimenter l'historique.", false);
-        } else if (donnees.alertes().isEmpty()) {
-            afficherBanniere("Aucune alerte critique enregistrée pour ce patient "
-                    + "(seuils : température > 39 °C ou fréquence > 150 bpm).", false);
+            afficherBanniere("Aucune salle d'opération enregistrée pour le moment.", true);
         } else if (donnees.chambres().stream().noneMatch(ChambreOperation::isDisponible)) {
             afficherBanniere("Toutes les chambres sont actuellement réservées.", false);
         } else {
@@ -763,11 +778,10 @@ public class InterfaceMedecin extends JFrame {
 
     private void afficherEtatHistorique(List<Mesure> mesures, List<Alerte> alertes) {
         if (mesures.isEmpty() && alertes.isEmpty()) {
-            afficherBanniere("Aucune mesure ni alerte pour ce patient. Démarre ServeurTCP puis CapteurClient "
-                    + "pour alimenter l'historique.", false);
+            afficherBanniere("Aucune mesure enregistrée pour ce patient pour le moment.", false);
         } else if (alertes.isEmpty()) {
-            afficherBanniere("Aucune alerte critique enregistrée pour ce patient "
-                    + "(seuils : température > 39 °C ou fréquence > 150 bpm).", false);
+            afficherBanniere("Aucune alerte pour ce patient (alerte si la température dépasse "
+                    + SeuilsVitaux.TEMP_CRITIQUE + " °C ou si le pouls dépasse " + SeuilsVitaux.FC_CRITIQUE + " bpm).", false);
         } else {
             afficherBanniere("Historique actualisé.", false);
         }
@@ -787,8 +801,7 @@ public class InterfaceMedecin extends JFrame {
                     succes.accept(get());
                 } catch (Exception e) {
                     rmiService = null;
-                    lblStatutRmi.setText("○ RMI Hors ligne");
-                    lblStatutRmi.setForeground(ROUGE_BLOQUE);
+                    ServiceHopital.oublier();
                     afficherEchec(e);
                 }
             }
@@ -796,27 +809,7 @@ public class InterfaceMedecin extends JFrame {
     }
 
     private void afficherEchec(Exception erreur) {
-        Throwable cause = erreur instanceof ExecutionException && erreur.getCause() != null
-                ? erreur.getCause() : erreur;
-        Throwable racine = cause;
-        while (racine.getCause() != null && racine.getCause() != racine) {
-            racine = racine.getCause();
-        }
-        String message;
-        if (cause instanceof java.rmi.ConnectException
-                || cause instanceof java.rmi.ConnectIOException
-                || cause instanceof java.rmi.NotBoundException
-                || cause instanceof java.rmi.NoSuchObjectException) {
-            message = "Serveur RMI arrêté ou injoignable. Démarre ServeurRMI.";
-        } else if (racine instanceof SQLException) {
-            message = "Erreur SQL : " + racine.getMessage();
-        } else if (cause instanceof RemoteException) {
-            message = "Erreur RMI : " + (racine.getMessage() == null ? cause.getMessage() : racine.getMessage());
-        } else {
-            message = "Erreur de chargement : " + (racine.getMessage() == null
-                    ? cause.getClass().getSimpleName() : racine.getMessage());
-        }
-        afficherBanniere(message, true);
+        afficherBanniere(ServiceHopital.messageClair(erreur), true);
     }
 
     private void afficherBanniere(String texte, boolean erreur) {
@@ -824,6 +817,37 @@ public class InterfaceMedecin extends JFrame {
         lblFeedback.setForeground(erreur ? ROUGE_BLOQUE : BLEU_FONCE);
         lblFeedback.setOpaque(erreur);
         if (erreur) lblFeedback.setBackground(new Color(0xFD, 0xE8, 0xE8));
+    }
+
+    /** Met en couleur les valeurs hors normes : orange = à surveiller, rouge = critique. */
+    private static final class RenduConstantes extends DefaultTableCellRenderer {
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        public Component getTableCellRendererComponent(JTable table, Object valeur, boolean selection,
+                                                       boolean focus, int ligne, int colonne) {
+            super.getTableCellRendererComponent(table, valeur, selection, focus, ligne, colonne);
+            setHorizontalAlignment(valeur instanceof Number || "-".equals(valeur)
+                    ? SwingConstants.CENTER : SwingConstants.LEFT);
+            setForeground(new Color(0x2B, 0x3A, 0x45));
+            setFont(Style.police(Font.PLAIN, 12));
+            Color couleur = null;
+            String nomColonne = table.getColumnName(colonne);
+            if (valeur instanceof Double && nomColonne.startsWith("Temp")) {
+                double t = (Double) valeur;
+                if (SeuilsVitaux.temperatureCritique(t)) couleur = Style.ROUGE;
+                else if (t >= SeuilsVitaux.TEMP_ATTENTION) couleur = Style.ORANGE;
+            } else if (valeur instanceof Integer && nomColonne.startsWith("Pouls")) {
+                int fc = (Integer) valeur;
+                if (SeuilsVitaux.poulsCritique(fc)) couleur = Style.ROUGE;
+                else if (fc >= SeuilsVitaux.FC_ATTENTION) couleur = Style.ORANGE;
+            }
+            if (couleur != null) {
+                setForeground(couleur);
+                setFont(Style.police(Font.BOLD, 12));
+            }
+            return this;
+        }
     }
 
     private record SnapshotDonnees(List<ChambreOperation> chambres, List<Patient> patients,
@@ -852,4 +876,4 @@ public class InterfaceMedecin extends JFrame {
     public static void main(String[] args) {
         SwingUtilities.invokeLater(() -> new InterfaceMedecin().setVisible(true));
     }
-}
+}

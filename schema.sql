@@ -35,6 +35,8 @@ CREATE TABLE IF NOT EXISTS alerte (
     patient_id INT NOT NULL,
     date_alerte TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     message VARCHAR(255) NOT NULL,
+    temperature DOUBLE NULL,
+    frequence_cardiaque INT NULL,
     FOREIGN KEY (patient_id) REFERENCES patient(id)
 );
 
@@ -57,14 +59,11 @@ CREATE TABLE IF NOT EXISTS rendez_vous (
     FOREIGN KEY (patient_id) REFERENCES patient(id)
 );
 
-INSERT IGNORE INTO patient (id, nom, age) VALUES
-(1, 'Amira Ben Ali', 34),
-(2, 'Youssef Trabelsi', 58),
-(3, 'Salma Gharbi', 27),
-(4, 'Karim Mansouri', 64);
+-- Les médecins, les 50 patients (avec leur compte) et les 20 salles d'opération sont créés
+-- automatiquement par l'application au premier lancement (voir InitialiserBase / PeuplerBase).
 
 INSERT IGNORE INTO chambre_operation (code_chambre, specialite, disponible) VALUES
 ('SALLE-A1', 'Cardiologie', TRUE),
 ('SALLE-A2', 'Soins Intensifs', TRUE),
 ('SALLE-B1', 'Pédiatrie', TRUE),
-('SALLE-B2', 'Chirurgie', TRUE);
+('SALLE-B2', 'Chirurgie', TRUE);

@@ -1,3 +1,5 @@
+> **Mise à jour décembre 2026** : le démarrage, l'espace administrateur, la courbe patient et les alertes (avec pouls) ont changé. Voir `LISEZMOI.md` ; les sections 3 (FenetrePrincipale, HttpBridge) et 7 (démarrage) ci-dessous sont partiellement dépassées.
+
 # Compte rendu — Application Hôpital réparti
 
 ## 1. Objet du projet

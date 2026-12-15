@@ -7,6 +7,10 @@ import hopital.model.Alerte;
 import hopital.model.RendezVous;
 import hopital.model.ChambreOperation;
 import hopital.model.Medecin;
+import hopital.model.EtatVital;
+import hopital.model.PatientSurveille;
+import hopital.model.SeuilsVitaux;
+import hopital.model.TableauDeBord;
 
 import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.PBEKeySpec;
@@ -19,11 +23,14 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.SQLIntegrityConstraintViolationException;
+import java.sql.Statement;
+import java.sql.Timestamp;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 
 public class HopitalDAO {
@@ -176,23 +183,121 @@ public class HopitalDAO {
     }
 
     public void insererMesure(int patientId, double temperature, int frequenceCardiaque) throws SQLException {
-        String sql = "INSERT INTO mesure (patient_id, temperature, frequence_cardiaque) VALUES (?, ?, ?)";
+        insererMesure(patientId, temperature, frequenceCardiaque, LocalDateTime.now());
+    }
+
+    /** La date est fournie par l'application (et non par le serveur SQL) pour rester à l'heure locale. */
+    public void insererMesure(int patientId, double temperature, int frequenceCardiaque,
+                              LocalDateTime date) throws SQLException {
+        String sql = "INSERT INTO mesure (patient_id, date_mesure, temperature, frequence_cardiaque) "
+                   + "VALUES (?, ?, ?, ?)";
         try (Connection c = DatabaseConnection.getConnection();
              PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setInt(1, patientId);
-            ps.setDouble(2, temperature);
-            ps.setInt(3, frequenceCardiaque);
+            ps.setTimestamp(2, Timestamp.valueOf(date));
+            ps.setDouble(3, temperature);
+            ps.setInt(4, frequenceCardiaque);
             ps.executeUpdate();
         }
     }
 
-    public void insererAlerte(int patientId, String message) throws SQLException {
-        String sql = "INSERT INTO alerte (patient_id, message) VALUES (?, ?)";
+    /** Insère beaucoup de mesures d'un coup (historique de démarrage). */
+    public void insererMesuresEnLot(List<Mesure> mesures) throws SQLException {
+        if (mesures.isEmpty()) return;
+        String sql = "INSERT INTO mesure (patient_id, date_mesure, temperature, frequence_cardiaque) "
+                   + "VALUES (?, ?, ?, ?)";
         try (Connection c = DatabaseConnection.getConnection();
              PreparedStatement ps = c.prepareStatement(sql)) {
+            c.setAutoCommit(false);
+            for (Mesure m : mesures) {
+                ps.setInt(1, m.getPatientId());
+                ps.setTimestamp(2, Timestamp.valueOf(m.getDateMesure()));
+                ps.setDouble(3, m.getTemperature());
+                ps.setInt(4, m.getFrequenceCardiaque());
+                ps.addBatch();
+            }
+            ps.executeBatch();
+            c.commit();
+        }
+    }
+
+    public void insererAlerte(int patientId, String message) throws SQLException {
+        insererAlerte(patientId, message, null, null, LocalDateTime.now());
+    }
+
+    /** Enregistre une alerte avec les valeurs mesurées (température et pouls). */
+    public void insererAlerte(int patientId, String message, Double temperature,
+                              Integer frequenceCardiaque, LocalDateTime date) throws SQLException {
+        insererAlertesEnLot(List.of(new Alerte(0, patientId, null, date, message,
+                temperature, frequenceCardiaque)));
+    }
+
+    public void insererAlertesEnLot(List<Alerte> alertes) throws SQLException {
+        if (alertes.isEmpty()) return;
+        String sql = "INSERT INTO alerte (patient_id, date_alerte, message, temperature, frequence_cardiaque) "
+                   + "VALUES (?, ?, ?, ?, ?)";
+        try (Connection c = DatabaseConnection.getConnection();
+             PreparedStatement ps = c.prepareStatement(sql)) {
+            c.setAutoCommit(false);
+            for (Alerte a : alertes) {
+                ps.setInt(1, a.getPatientId());
+                ps.setTimestamp(2, Timestamp.valueOf(a.getDateAlerte()));
+                ps.setString(3, a.getMessage());
+                if (a.getTemperature() == null) ps.setNull(4, java.sql.Types.DOUBLE);
+                else ps.setDouble(4, a.getTemperature());
+                if (a.getFrequenceCardiaque() == null) ps.setNull(5, java.sql.Types.INTEGER);
+                else ps.setInt(5, a.getFrequenceCardiaque());
+                ps.addBatch();
+            }
+            ps.executeBatch();
+            c.commit();
+        }
+    }
+
+    public int compterMesures(int patientId) throws SQLException {
+        try (Connection c = DatabaseConnection.getConnection();
+             PreparedStatement ps = c.prepareStatement("SELECT COUNT(*) FROM mesure WHERE patient_id = ?")) {
             ps.setInt(1, patientId);
-            ps.setString(2, message);
-            ps.executeUpdate();
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getInt(1);
+            }
+        }
+    }
+
+    /** Garde uniquement les « garder » dernières mesures de chaque patient. */
+    public void purgerAnciennesMesures(int garder) throws SQLException {
+        try (Connection c = DatabaseConnection.getConnection();
+             PreparedStatement seuil = c.prepareStatement(
+                     "SELECT id FROM mesure WHERE patient_id = ? ORDER BY id DESC LIMIT 1 OFFSET ?");
+             PreparedStatement supprimer = c.prepareStatement(
+                     "DELETE FROM mesure WHERE patient_id = ? AND id <= ?")) {
+            for (Patient p : getPatients()) {
+                seuil.setInt(1, p.getId());
+                seuil.setInt(2, garder);
+                try (ResultSet rs = seuil.executeQuery()) {
+                    if (!rs.next()) continue;
+                    supprimer.setInt(1, p.getId());
+                    supprimer.setInt(2, rs.getInt(1));
+                    supprimer.executeUpdate();
+                }
+            }
+        }
+    }
+
+    /** Garde uniquement les « garder » alertes les plus récentes. */
+    public void purgerAnciennesAlertes(int garder) throws SQLException {
+        try (Connection c = DatabaseConnection.getConnection();
+             PreparedStatement seuil = c.prepareStatement(
+                     "SELECT id FROM alerte ORDER BY id DESC LIMIT 1 OFFSET ?")) {
+            seuil.setInt(1, garder);
+            try (ResultSet rs = seuil.executeQuery()) {
+                if (!rs.next()) return;
+                try (PreparedStatement supprimer = c.prepareStatement("DELETE FROM alerte WHERE id <= ?")) {
+                    supprimer.setInt(1, rs.getInt(1));
+                    supprimer.executeUpdate();
+                }
+            }
         }
     }
 
@@ -258,26 +363,132 @@ public class HopitalDAO {
         return liste;
     }
 
+    /** Les « limite » dernières mesures, de la plus récente à la plus ancienne. */
+    public List<Mesure> getDernieresMesures(int patientId, int limite) throws SQLException {
+        List<Mesure> liste = new ArrayList<>();
+        String sql = "SELECT id, patient_id, date_mesure, temperature, frequence_cardiaque "
+                   + "FROM mesure WHERE patient_id = ? ORDER BY date_mesure DESC, id DESC LIMIT ?";
+        try (Connection c = DatabaseConnection.getConnection();
+             PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setInt(1, patientId);
+            ps.setInt(2, limite);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    LocalDateTime date = rs.getTimestamp("date_mesure").toLocalDateTime();
+                    liste.add(new Mesure(rs.getInt("id"), patientId, date,
+                            rs.getDouble("temperature"), rs.getInt("frequence_cardiaque")));
+                }
+            }
+        }
+        return liste;
+    }
+
     public List<Alerte> getAlertes() throws SQLException {
         return getAlertesParPatient(0);
     }
 
     public List<Alerte> getAlertesParPatient(int patientId) throws SQLException {
         List<Alerte> liste = new ArrayList<>();
+        String colonnes = "SELECT a.id, a.patient_id, p.nom, a.date_alerte, a.message, "
+                        + "a.temperature, a.frequence_cardiaque "
+                        + "FROM alerte a JOIN patient p ON p.id = a.patient_id ";
         String sql = patientId == 0
-                ? "SELECT id, patient_id, date_alerte, message FROM alerte ORDER BY date_alerte DESC"
-                : "SELECT id, patient_id, date_alerte, message FROM alerte WHERE patient_id = ? ORDER BY date_alerte DESC";
+                ? colonnes + "ORDER BY a.date_alerte DESC, a.id DESC"
+                : colonnes + "WHERE a.patient_id = ? ORDER BY a.date_alerte DESC, a.id DESC";
         try (Connection c = DatabaseConnection.getConnection();
              PreparedStatement ps = c.prepareStatement(sql)) {
             if (patientId != 0) ps.setInt(1, patientId);
             try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    LocalDateTime date = rs.getTimestamp("date_alerte").toLocalDateTime();
-                    liste.add(new Alerte(rs.getInt("id"), rs.getInt("patient_id"), date, rs.getString("message")));
-                }
+                while (rs.next()) liste.add(lireAlerte(rs));
             }
         }
         return liste;
+    }
+
+    private Alerte lireAlerte(ResultSet rs) throws SQLException {
+        String message = rs.getString("message");
+        double t = rs.getDouble("temperature");
+        Double temperature = rs.wasNull() ? SeuilsVitaux.temperatureDepuisMessage(message) : Double.valueOf(t);
+        int fc = rs.getInt("frequence_cardiaque");
+        Integer pouls = rs.wasNull() ? SeuilsVitaux.poulsDepuisMessage(message) : Integer.valueOf(fc);
+        return new Alerte(rs.getInt("id"), rs.getInt("patient_id"), rs.getString("nom"),
+                rs.getTimestamp("date_alerte").toLocalDateTime(), message, temperature, pouls);
+    }
+
+    /**
+     * Tout ce dont le tableau de bord a besoin, en quelques requêtes seulement
+     * (au lieu d'une requête par patient).
+     */
+    public TableauDeBord getTableauDeBord(int limiteAlertes) throws SQLException {
+        try (Connection c = DatabaseConnection.getConnection()) {
+            int nbPatients;
+            int nbMedecins;
+            int nbRendezVous;
+            int chambresLibres;
+            int chambresTotal;
+            int nbAlertesRecentes;
+            String comptes = "SELECT "
+                    + "(SELECT COUNT(*) FROM patient), "
+                    + "(SELECT COUNT(*) FROM utilisateur WHERE role = 'MEDECIN'), "
+                    + "(SELECT COUNT(*) FROM rendez_vous WHERE date_rdv >= ?), "
+                    + "(SELECT COUNT(*) FROM chambre_operation WHERE disponible = TRUE), "
+                    + "(SELECT COUNT(*) FROM chambre_operation), "
+                    + "(SELECT COUNT(*) FROM alerte WHERE date_alerte >= ?)";
+            try (PreparedStatement ps = c.prepareStatement(comptes)) {
+                ps.setDate(1, java.sql.Date.valueOf(LocalDate.now()));
+                ps.setTimestamp(2, Timestamp.valueOf(LocalDateTime.now().minusHours(24)));
+                try (ResultSet rs = ps.executeQuery()) {
+                    rs.next();
+                    nbPatients = rs.getInt(1);
+                    nbMedecins = rs.getInt(2);
+                    nbRendezVous = rs.getInt(3);
+                    chambresLibres = rs.getInt(4);
+                    chambresTotal = rs.getInt(5);
+                    nbAlertesRecentes = rs.getInt(6);
+                }
+            }
+
+            List<PatientSurveille> aSurveiller = new ArrayList<>();
+            int critiques = 0;
+            String derniere = "SELECT p.id, p.nom, p.service, p.chambre, m.temperature, "
+                    + "m.frequence_cardiaque, m.date_mesure "
+                    + "FROM patient p "
+                    + "JOIN (SELECT patient_id, MAX(id) AS dernier FROM mesure GROUP BY patient_id) d "
+                    + "  ON d.patient_id = p.id "
+                    + "JOIN mesure m ON m.id = d.dernier";
+            try (PreparedStatement ps = c.prepareStatement(derniere);
+                 ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    double temperature = rs.getDouble("temperature");
+                    int pouls = rs.getInt("frequence_cardiaque");
+                    EtatVital etat = SeuilsVitaux.evaluer(temperature, pouls);
+                    if (etat == EtatVital.CRITIQUE) critiques++;
+                    if (etat != EtatVital.NORMAL) {
+                        aSurveiller.add(new PatientSurveille(rs.getInt("id"), rs.getString("nom"),
+                                rs.getString("service"), rs.getString("chambre"), temperature, pouls, etat,
+                                rs.getTimestamp("date_mesure").toLocalDateTime()));
+                    }
+                }
+            }
+            aSurveiller.sort(Comparator
+                    .comparing((PatientSurveille p) -> p.etat() == EtatVital.CRITIQUE ? 0 : 1)
+                    .thenComparing(Comparator.comparingDouble(PatientSurveille::temperature).reversed())
+                    .thenComparing(PatientSurveille::nom));
+
+            List<Alerte> alertes = new ArrayList<>();
+            String sqlAlertes = "SELECT a.id, a.patient_id, p.nom, a.date_alerte, a.message, "
+                    + "a.temperature, a.frequence_cardiaque "
+                    + "FROM alerte a JOIN patient p ON p.id = a.patient_id "
+                    + "ORDER BY a.date_alerte DESC, a.id DESC LIMIT ?";
+            try (PreparedStatement ps = c.prepareStatement(sqlAlertes)) {
+                ps.setInt(1, limiteAlertes);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) alertes.add(lireAlerte(rs));
+                }
+            }
+            return new TableauDeBord(nbPatients, nbMedecins, nbRendezVous, chambresLibres, chambresTotal,
+                    critiques, nbAlertesRecentes, aSurveiller, alertes);
+        }
     }
 
     public boolean reserverRendezVous(int patientId, String dateHeure, String medecin, String motif)
@@ -379,4 +590,4 @@ public class HopitalDAO {
             return ps.executeUpdate() == 1;
         }
     }
-}
+}

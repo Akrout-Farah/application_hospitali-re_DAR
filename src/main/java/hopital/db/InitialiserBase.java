@@ -39,6 +39,8 @@ public final class InitialiserBase {
         COLONNES.put("alerte.patient_id", "INT NOT NULL DEFAULT 0");
         COLONNES.put("alerte.date_alerte", "TIMESTAMP DEFAULT CURRENT_TIMESTAMP");
         COLONNES.put("alerte.message", "VARCHAR(255) NOT NULL DEFAULT ''");
+        COLONNES.put("alerte.temperature", "DOUBLE NULL");
+        COLONNES.put("alerte.frequence_cardiaque", "INT NULL");
 
         COLONNES.put("chambre_operation.id", "INT NOT NULL AUTO_INCREMENT PRIMARY KEY");
         COLONNES.put("chambre_operation.code_chambre", "VARCHAR(30) NOT NULL DEFAULT ''");
@@ -64,7 +66,10 @@ public final class InitialiserBase {
             int colonnesAjoutees = reparerColonnes(connexion, statement);
             System.out.println("[DB] Schéma vérifié : " + colonnesAjoutees
                     + " colonne(s) manquante(s) ajoutée(s).");
-            ajouterDonneesDemo(connexion);
+            creerIndexSiAbsent(connexion, statement, "mesure", "idx_mesure_patient_date",
+                    "patient_id, date_mesure");
+            creerIndexSiAbsent(connexion, statement, "alerte", "idx_alerte_date", "date_alerte");
+            peuplerSiNecessaire(connexion);
             ajouterAdministrateursDemo(connexion);
             afficherBilan(connexion);
         }
@@ -89,6 +94,7 @@ public final class InitialiserBase {
         statement.execute("CREATE TABLE IF NOT EXISTS alerte ("
                 + "id INT AUTO_INCREMENT PRIMARY KEY, patient_id INT NOT NULL, "
                 + "date_alerte TIMESTAMP DEFAULT CURRENT_TIMESTAMP, message VARCHAR(255) NOT NULL, "
+                + "temperature DOUBLE NULL, frequence_cardiaque INT NULL, "
                 + "FOREIGN KEY (patient_id) REFERENCES patient(id))");
         statement.execute("CREATE TABLE IF NOT EXISTS chambre_operation ("
                 + "id INT AUTO_INCREMENT PRIMARY KEY, code_chambre VARCHAR(30) NOT NULL UNIQUE, "
@@ -124,49 +130,48 @@ public final class InitialiserBase {
         }
     }
 
-    private static void ajouterDonneesDemo(Connection connexion) throws SQLException {
-        if (tableVide(connexion, "patient")) {
-            try (PreparedStatement insertion = connexion.prepareStatement(
-                    "INSERT INTO patient (nom, age, service, chambre) VALUES (?, ?, ?, ?)")) {
-                String[][] patients = {
-                    {"Amira Ben Ali", "34", "Cardiologie", "Chambre 101"},
-                    {"Youssef Trabelsi", "58", "Neurologie", "Chambre 102"},
-                    {"Salma Gharbi", "27", "Pédiatrie", "Chambre 103"},
-                    {"Karim Mansouri", "64", "Médecine interne", "Chambre 104"}
-                };
-                for (String[] patient : patients) {
-                    insertion.setString(1, patient[0]);
-                    insertion.setInt(2, Integer.parseInt(patient[1]));
-                    insertion.setString(3, patient[2]);
-                    insertion.setString(4, patient[3]);
-                    insertion.addBatch();
-                }
-                insertion.executeBatch();
+    private static void creerIndexSiAbsent(Connection connexion, Statement statement, String table,
+                                           String index, String colonnes) throws SQLException {
+        try (ResultSet resultat = connexion.getMetaData().getIndexInfo(connexion.getCatalog(), null, table, false, false)) {
+            while (resultat.next()) {
+                if (index.equalsIgnoreCase(resultat.getString("INDEX_NAME"))) return;
             }
-            System.out.println("[DB] 4 patients de démonstration ajoutés (table patient vide).");
-        } else {
-            System.out.println("[DB] Patients de démonstration ignorés : table patient non vide.");
+        }
+        statement.execute("CREATE INDEX " + index + " ON " + table + " (" + colonnes + ")");
+        System.out.println("[DB] Index ajouté : " + index);
+    }
+
+    /**
+     * Remplit ce qui manque, sans jamais supprimer de données :
+     * médecins, patients (avec comptes) et salles d'opération.
+     */
+    private static void peuplerSiNecessaire(Connection connexion) throws SQLException {
+        HopitalDAO dao = new HopitalDAO();
+        java.util.Set<String> pris = new java.util.HashSet<>();
+        try (Statement statement = connexion.createStatement();
+             ResultSet resultat = statement.executeQuery("SELECT username FROM utilisateur")) {
+            while (resultat.next()) pris.add(resultat.getString(1));
         }
 
-        if (tableVide(connexion, "chambre_operation")) {
-            try (PreparedStatement insertion = connexion.prepareStatement(
-                    "INSERT INTO chambre_operation (code_chambre, specialite, disponible) VALUES (?, ?, TRUE)")) {
-                String[][] chambres = {
-                    {"SALLE-A1", "Cardiologie"},
-                    {"SALLE-A2", "Soins Intensifs"},
-                    {"SALLE-B1", "Pédiatrie"},
-                    {"SALLE-B2", "Chirurgie"}
-                };
-                for (String[] chambre : chambres) {
-                    insertion.setString(1, chambre[0]);
-                    insertion.setString(2, chambre[1]);
-                    insertion.addBatch();
-                }
-                insertion.executeBatch();
-            }
-            System.out.println("[DB] 4 chambres de démonstration ajoutées (table chambre_operation vide).");
-        } else {
-            System.out.println("[DB] Chambres de démonstration ignorées : table chambre_operation non vide.");
+        if (compter(connexion, "SELECT COUNT(*) FROM utilisateur WHERE role = 'MEDECIN'") == 0) {
+            int n = PeuplerBase.creerMedecins(dao, pris);
+            System.out.println("[DB] " + n + " médecins créés (aucun médecin en base).");
+        }
+        if (tableVide(connexion, "patient")) {
+            int n = PeuplerBase.creerPatients(dao, pris);
+            System.out.println("[DB] " + n + " patients créés avec leur compte (table patient vide).");
+        }
+        if (compter(connexion, "SELECT COUNT(*) FROM chambre_operation") < PeuplerBase.SALLES.length) {
+            int n = PeuplerBase.creerSalles(connexion);
+            System.out.println("[DB] " + n + " salle(s) d'opération ajoutée(s).");
+        }
+    }
+
+    private static long compter(Connection connexion, String sql) throws SQLException {
+        try (Statement statement = connexion.createStatement();
+             ResultSet resultat = statement.executeQuery(sql)) {
+            resultat.next();
+            return resultat.getLong(1);
         }
     }
 

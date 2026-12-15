@@ -11,7 +11,6 @@ import javafx.scene.control.*;
 import javafx.scene.layout.VBox;
 import javafx.stage.Stage;
 
-import java.rmi.registry.LocateRegistry;
 import java.util.concurrent.Callable;
 import java.util.function.Consumer;
 import javafx.util.StringConverter;
@@ -26,7 +25,6 @@ public class FenetreConnexion {
     private final Label message = new Label();
     private final TabPane onglets = new TabPane();
     private final TextField champIdentifiant = new TextField();
-    private HopitalRmiService service;
 
     public FenetreConnexion(Stage stage, Consumer<Utilisateur> apresConnexion) {
         this.stage = stage;
@@ -39,7 +37,10 @@ public class FenetreConnexion {
         connexion.setClosable(false);
         creation.setClosable(false);
         onglets.getTabs().addAll(connexion, creation);
-        onglets.getSelectionModel().selectedItemProperty().addListener((o, ancien, nouveau) -> message.setText(""));
+        onglets.getSelectionModel().selectedItemProperty().addListener((o, ancien, nouveau) -> {
+            message.setText("");
+            if (nouveau == creation && aucunDossierLibre) erreur(MESSAGE_AUCUN_DOSSIER);
+        });
 
         Label titre = new Label("Hôpital connecté");
         titre.setStyle("-fx-font-size: 26px; -fx-font-weight: bold; -fx-text-fill: #2F4A43;");
@@ -211,13 +212,19 @@ public class FenetreConnexion {
         return form;
     }
 
+    private static final String MESSAGE_AUCUN_DOSSIER =
+            "Aucun dossier patient disponible. Demande à l'administrateur d'en ajouter.";
+    private boolean aucunDossierLibre;
+
     private void chargerPatientsDisponibles(ComboBox<Patient> combo) {
         combo.setDisable(true);
         appeler(() -> serveur().getPatientsDisponibles(), patients -> {
             combo.getItems().setAll(patients);
             combo.setDisable(false);
-            if (patients.isEmpty()) {
-                erreur("Aucun dossier patient disponible. Demande à l'administrateur d'en ajouter.");
+            aucunDossierLibre = patients.isEmpty();
+            // Ce message ne concerne que la création de compte : inutile sur l'écran de connexion.
+            if (aucunDossierLibre && onglets.getSelectionModel().getSelectedIndex() == 1) {
+                erreur(MESSAGE_AUCUN_DOSSIER);
             }
         });
     }
@@ -229,25 +236,14 @@ public class FenetreConnexion {
                 T resultat = action.call();
                 Platform.runLater(() -> succes.accept(resultat));
             } catch (Exception e) {
-                if (e instanceof java.rmi.RemoteException) service = null; // on se reconnectera au prochain essai
-                Platform.runLater(() -> erreur(messageClair(e)));
+                ServiceHopital.oublier(); // on se reconnectera au prochain essai
+                Platform.runLater(() -> erreur(ServiceHopital.messageClair(e)));
             }
         }).start();
     }
 
     private HopitalRmiService serveur() throws Exception {
-        if (service == null) {
-            service = (HopitalRmiService) LocateRegistry.getRegistry("localhost", 1099).lookup("HopitalService");
-        }
-        return service;
-    }
-
-    private String messageClair(Exception e) {
-        if (e instanceof IllegalStateException || e instanceof IllegalArgumentException) return e.getMessage();
-        if (e instanceof java.rmi.ConnectException || e instanceof java.rmi.NotBoundException)
-            return "Serveur RMI injoignable. Lance d'abord ServeurRMI.";
-        if (e instanceof java.rmi.RemoteException) return "Erreur du serveur : vérifie que MySQL est démarré.";
-        return "Erreur : " + e.getMessage();
+        return ServiceHopital.obtenir();
     }
 
     private void info(String texte) {
@@ -259,4 +255,4 @@ public class FenetreConnexion {
         message.setText(texte);
         message.setStyle("-fx-text-fill: #9A5750; -fx-font-weight: bold;");
     }
-}
+}

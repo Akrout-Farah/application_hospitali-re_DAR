@@ -70,4 +70,4 @@ public class Patient implements Serializable {
     public String toString() {
         return "#" + id + " — " + nom + " (" + age + " ans)";
     }
-}
+}

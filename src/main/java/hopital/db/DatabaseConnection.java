@@ -14,4 +14,4 @@ public class DatabaseConnection {
                 AppConfig.lire("db.username"),
                 AppConfig.lire("db.password"));
     }
-}
+}

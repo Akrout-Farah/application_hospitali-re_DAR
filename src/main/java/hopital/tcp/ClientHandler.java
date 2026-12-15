@@ -1,20 +1,20 @@
 package hopital.tcp;
 
 import hopital.db.HopitalDAO;
+import hopital.model.SeuilsVitaux;
 
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.net.Socket;
 import java.sql.SQLException;
+import java.time.LocalDateTime;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import hopital.jms.AlerteJmsProducer;
 
 public class ClientHandler implements Runnable {
-    private static final double TEMP_CRITIQUE = 39.0;
-    private static final int FC_CRITIQUE = 150;
-    private static final long COOLDOWN_ALERTE_MS = 20_000L;
+    private static final long COOLDOWN_ALERTE_MS = 60_000L;
 
     private static final AtomicInteger COMPTEUR_THREADS = new AtomicInteger(0);
     private static final ConcurrentHashMap<Integer, Long> DERNIERE_ALERTE_PAR_PATIENT =
@@ -53,20 +53,19 @@ public class ClientHandler implements Runnable {
             int frequence = Integer.parseInt(data[2].trim());
 
             System.out.println("[" + nomThread + "] Réception mesure Patient #" + patientId
-                    + " -> Temp=" + temperature + " °C | FC=" + frequence + " bpm");
+                    + " -> Temp=" + temperature + " °C | Pouls=" + frequence + " bpm");
 
             HopitalDAO dao = new HopitalDAO();
             dao.insererMesure(patientId, temperature, frequence);
 
-            if (temperature > TEMP_CRITIQUE || frequence > FC_CRITIQUE) {
+            if (SeuilsVitaux.temperatureCritique(temperature) || SeuilsVitaux.poulsCritique(frequence)) {
                 Object verrou = VERROUS_PAR_PATIENT.computeIfAbsent(patientId, id -> new Object());
                 synchronized (verrou) {
                     long maintenant = System.currentTimeMillis();
                     Long derniere = DERNIERE_ALERTE_PAR_PATIENT.get(patientId);
                     if (derniere == null || (maintenant - derniere) >= COOLDOWN_ALERTE_MS) {
-                        String alerteMsg = "ALERTE CRITIQUE - Température " + temperature
-                                + " °C, Fréquence " + frequence + " bpm";
-                        dao.insererAlerte(patientId, alerteMsg);
+                        String alerteMsg = SeuilsVitaux.messageAlerte(temperature, frequence);
+                        dao.insererAlerte(patientId, alerteMsg, temperature, frequence, LocalDateTime.now());
                         DERNIERE_ALERTE_PAR_PATIENT.put(patientId, System.currentTimeMillis());
                         AlerteJmsProducer.notifierAlerteSiDisponible(patientId, temperature, frequence, alerteMsg);
                         System.out.println("[" + nomThread + "] >>> ALERTE enregistrée pour Patient #"
@@ -86,4 +85,4 @@ public class ClientHandler implements Runnable {
             System.err.println("[" + nomThread + "] Erreur TCP : " + e.getMessage());
         }
     }
-}
+}

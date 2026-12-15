@@ -7,6 +7,7 @@ import hopital.model.Alerte;
 import hopital.model.RendezVous;
 import hopital.model.ChambreOperation;
 import hopital.model.Medecin;
+import hopital.model.TableauDeBord;
 import java.util.List;
 
 import java.rmi.Remote;
@@ -29,6 +30,10 @@ public interface HopitalRmiService extends Remote {
     List<Patient> getPatients() throws RemoteException;
     List<Patient> getPatientsDisponibles() throws RemoteException;
     List<Mesure> getMesures(int patientId) throws RemoteException;
+    /** Les « limite » dernières mesures, de la plus récente à la plus ancienne. */
+    List<Mesure> getDernieresMesures(int patientId, int limite) throws RemoteException;
+    /** Chiffres clés, patients à surveiller et dernières alertes (écran administrateur). */
+    TableauDeBord getTableauDeBord() throws RemoteException;
     List<Alerte> getAlertesParPatient(int patientId) throws RemoteException;
     boolean reserverRendezVous(int patientId, String dateHeure, String medecin, String motif) throws RemoteException;
     List<RendezVous> getRendezVous() throws RemoteException;
@@ -38,4 +43,4 @@ public interface HopitalRmiService extends Remote {
     boolean reserverChambre(String codeChambre, String medecin) throws RemoteException;
     boolean libererChambre(String codeChambre) throws RemoteException;
     List<Medecin> getMedecins() throws RemoteException;
-}
+}
